@@ -29,7 +29,9 @@ def capture_run(dev, run_label, duration_s):
         )
     fft_res = compute_triaxial_fft(samples, freq_band=FREQ_BANDS_HZ)
 
-    print(f"\n--- {run_label} Peak Acceleration Summary (fs = {fft_res['fs']:.1f} Hz, N = {fft_res['N']}) ---")
+    print(
+        f"\n--- {run_label} Peak Acceleration Summary (fs = {fft_res['fs']:.1f} Hz, N = {fft_res['N']}) ---"
+    )
     for axis in ["X", "Y", "Z"]:
         a = fft_res["axes"][axis]
         print(
@@ -62,7 +64,7 @@ def compute_triaxial_fft(samples, freq_band=None):
     freqs = np.fft.rfftfreq(N, d=1.0 / fs)
     results = {"fs": fs, "N": N, "freqs": freqs, "axes": {}}
 
-    for col_idx, axis_name in enumerate(["X", 'Y', 'Z'], start=1):
+    for col_idx, axis_name in enumerate(["X", "Y", "Z"], start=1):
         sig = data[:, col_idx]
         sig_ac = sig - np.mean(sig)  # remove DC component (e.g., 1g gravity on Z-axis)
 
@@ -116,7 +118,9 @@ def plot_run_fft(fft_res, run_label):
         ax_plot.grid(True, linestyle="--", alpha=0.5)
         ax_plot.legend(loc="upper right")
 
-    axes[0].set_title(f"{run_label} — Triaxial Frequency Spectrum (fs = {fft_res['fs']:.1f} Hz)")
+    axes[0].set_title(
+        f"{run_label} — Triaxial Frequency Spectrum (fs = {fft_res['fs']:.1f} Hz)"
+    )
     axes[-1].set_xlabel("Frequency (Hz)")
     plt.tight_layout()
     plt.show(block=False)
@@ -124,7 +128,9 @@ def plot_run_fft(fft_res, run_label):
 
 
 # four-run method balancing solver
-def calculate_four_run_balancing(V0, V1, V2, V3, m_trial_g, r_trial_mm, r_corr_mm, angles_deg=(0.0, 120.0, 240.0)):
+def calculate_four_run_balancing(
+    V0, V1, V2, V3, m_trial_g, r_trial_mm, r_corr_mm, angles_deg=(0.0, 120.0, 240.0)
+):
     """
     calculates unbalance location, initial & residual unbalance, correction mass
     location, and correction mass/weight using the Four-Run (amplitude-only) method.
@@ -133,12 +139,14 @@ def calculate_four_run_balancing(V0, V1, V2, V3, m_trial_g, r_trial_mm, r_corr_m
 
     # solve linear system derived from Law of Cosines across the 3 trial positions:
     # Vi^2 - V0^2 = E^2 + (2*V0*E*cos(theta_u))*cos(ai) + (2*V0*E*sin(theta_u))*sin(ai)
-    A = np.array([
-        [1.0, np.cos(a1), np.sin(a1)],
-        [1.0, np.cos(a2), np.sin(a2)],
-        [1.0, np.cos(a3), np.sin(a3)],
-    ])
-    b = np.array([V1 ** 2 - V0 ** 2, V2 ** 2 - V0 ** 2, V3 ** 2 - V0 ** 2])
+    A = np.array(
+        [
+            [1.0, np.cos(a1), np.sin(a1)],
+            [1.0, np.cos(a2), np.sin(a2)],
+            [1.0, np.cos(a3), np.sin(a3)],
+        ]
+    )
+    b = np.array([V1**2 - V0**2, V2**2 - V0**2, V3**2 - V0**2])
     x1, x2, x3 = np.linalg.solve(A, b)
 
     # trial mass vibration effect E (vector-derived E handles noisy measurements safely)
@@ -147,7 +155,9 @@ def calculate_four_run_balancing(V0, V1, V2, V3, m_trial_g, r_trial_mm, r_corr_m
     E = E_vec if E_vec > 0 else E_circle
 
     if E <= 1e-12:
-        raise ValueError("Zero vibration change detected between runs (E = 0). Vary vibration/trial mass between runs.")
+        raise ValueError(
+            "Zero vibration change detected between runs (E = 0). Vary vibration/trial mass between runs."
+        )
 
     # Unbalance location (heavy spot angle from 0° reference)
     theta_u_deg = np.rad2deg(np.arctan2(x3, x2)) % 360.0
@@ -203,22 +213,46 @@ def plot_four_run_polar(res, angles_deg=(0.0, 120.0, 240.0)):
     ax.set_theta_direction(1)
 
     phi = np.linspace(0, 2 * np.pi, 360)
-    ax.plot(phi, np.full_like(phi, V0), "k--", lw=1.2, label=f"Base Circle V0 = {V0:.5f} g")
+    ax.plot(
+        phi, np.full_like(phi, V0), "k--", lw=1.2, label=f"Base Circle V0 = {V0:.5f} g"
+    )
 
     circle_colors = ["#1f77b4", "#2ca02c", "#ff7f0e"]
-    for idx, (ang_d, Vi, col) in enumerate(zip(angles_deg, [V1, V2, V3], circle_colors), start=1):
+    for idx, (ang_d, Vi, col) in enumerate(
+        zip(angles_deg, [V1, V2, V3], circle_colors), start=1
+    ):
         cx = -V0 * np.cos(np.deg2rad(ang_d))
         cy = -V0 * np.sin(np.deg2rad(ang_d))
         xs = cx + Vi * np.cos(phi)
         ys = cy + Vi * np.sin(phi)
-        ax.plot(np.arctan2(ys, xs), np.hypot(xs, ys), color=col, lw=1.3,
-                label=f"Run {idx} ({ang_d:.0f}°): V{idx} = {Vi:.5f} g")
+        ax.plot(
+            np.arctan2(ys, xs),
+            np.hypot(xs, ys),
+            color=col,
+            lw=1.3,
+            label=f"Run {idx} ({ang_d:.0f}°): V{idx} = {Vi:.5f} g",
+        )
 
     # heavy spot (red) & correction mass (green) vectors
-    ax.annotate("", xy=(theta_u, E), xytext=(0, 0), arrowprops=dict(arrowstyle="->", color="red", lw=2.5))
-    ax.plot(theta_u, E, "ro", label=f"Unbalance Heavy Spot: {res['unbalance_angle_deg']:.1f}°")
+    ax.annotate(
+        "",
+        xy=(theta_u, E),
+        xytext=(0, 0),
+        arrowprops=dict(arrowstyle="->", color="red", lw=2.5),
+    )
+    ax.plot(
+        theta_u,
+        E,
+        "ro",
+        label=f"Unbalance Heavy Spot: {res['unbalance_angle_deg']:.1f}°",
+    )
 
-    ax.annotate("", xy=(theta_c, E), xytext=(0, 0), arrowprops=dict(arrowstyle="->", color="green", lw=2.5))
+    ax.annotate(
+        "",
+        xy=(theta_c, E),
+        xytext=(0, 0),
+        arrowprops=dict(arrowstyle="->", color="green", lw=2.5),
+    )
     ax.plot(
         theta_c,
         E,
@@ -239,10 +273,18 @@ def main():
 
     m_trial = float(input("Enter Trial Mass (grams, e.g. 10.0): "))
     r_trial = float(input("Enter Trial Mass Radius (mm, e.g. 50.0): "))
-    r_corr_in = input(f"Enter Correction Mass Radius (mm, press Enter for {r_trial}): ").strip()
+    r_corr_in = input(
+        f"Enter Correction Mass Radius (mm, press Enter for {r_trial}): "
+    ).strip()
     r_corr = float(r_corr_in) if r_corr_in else r_trial
 
-    axis_choice = input("Select axis for balancing [X / Y / Z] (use Z on desk/PC, X/Y on rotor): ").strip().upper()
+    axis_choice = (
+        input(
+            "Select axis for balancing [X / Y / Z] (use Z on desk/PC, X/Y on rotor): "
+        )
+        .strip()
+        .upper()
+    )
     if axis_choice not in ("X", "Y", "Z"):
         axis_choice = "Z"
 
@@ -261,7 +303,9 @@ def main():
     peak_V = []
     try:
         for i, desc in enumerate(run_prompts):
-            input(f"\n[Step {i + 1}/4] {desc}\nPress ENTER to start capturing Run {i}...")
+            input(
+                f"\n[Step {i + 1}/4] {desc}\nPress ENTER to start capturing Run {i}..."
+            )
             fft_res = capture_run(dev, f"Run {i}", CAPTURE_SECONDS)
             peak_V.append(fft_res["axes"][axis_choice]["peak_accel_g"])
 
@@ -279,16 +323,25 @@ def main():
         print("\n==========================================================")
         print(f"   FOUR-RUN BALANCING RESULTS (Based on {axis_choice}-Axis)")
         print("==========================================================")
-        print(f"1. Unbalance Location (Heavy Spot) : {bal['unbalance_angle_deg']:.2f}° (from 0° reference)")
-        print(f"2. Initial Unbalance (U0)          : {bal['initial_unbalance_g_mm']:.2f} g·mm")
         print(
-            f"   Residual Unbalance (Est.)       : {bal['residual_unbalance_est_g_mm']:.2f} g·mm (~{bal['residual_vibration_est_g']:.5f} g)")
+            f"1. Unbalance Location (Heavy Spot) : {bal['unbalance_angle_deg']:.2f}° (from 0° reference)"
+        )
         print(
-            f"3. Correction Mass Position        : {bal['correction_angle_deg']:.2f}° @ radius {bal['correction_radius_mm']:.1f} mm")
+            f"2. Initial Unbalance (U0)          : {bal['initial_unbalance_g_mm']:.2f} g·mm"
+        )
         print(
-            f"4. Correction Mass & Weight        : {bal['correction_mass_g']:.3f} g  ({bal['correction_weight_N']:.5f} N / {bal['correction_weight_gf']:.3f} gf)")
+            f"   Residual Unbalance (Est.)       : {bal['residual_unbalance_est_g_mm']:.2f} g·mm (~{bal['residual_vibration_est_g']:.5f} g)"
+        )
+        print(
+            f"3. Correction Mass Position        : {bal['correction_angle_deg']:.2f}° @ radius {bal['correction_radius_mm']:.1f} mm"
+        )
+        print(
+            f"4. Correction Mass & Weight        : {bal['correction_mass_g']:.3f} g  ({bal['correction_weight_N']:.5f} N / {bal['correction_weight_gf']:.3f} gf)"
+        )
         print("==========================================================")
-        print("NOTE: Remove the trial mass before installing the permanent correction mass.")
+        print(
+            "NOTE: Remove the trial mass before installing the permanent correction mass."
+        )
 
         plot_four_run_polar(bal, angles_deg=TRIAL_ANGLES_DEG)
 

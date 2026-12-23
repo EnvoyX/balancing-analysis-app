@@ -109,9 +109,13 @@ class DeviceModel:
         self.deviceData = {}
         self.TempBytes = []
 
-        # thread-safe ring buffer storing (timestamp, ax,ay,az) -modified from SDK
+        # thread-safe ring buffers storing raw accel & V260508 DSP telemetry
         self._lock = threading.Lock()
-        self.accel_buffer = deque(maxlen=4096)
+        self._resp_event = threading.Event()
+        self._req_reg = None
+        self.poll_mode = "dsp"  # "dsp" (0x34..0x46 + 0x4B..0x65) or "raw_accel" (0x34..0x36)
+        self.accel_buffer = deque(maxlen=16384)
+        self.dsp_buffer = deque(maxlen=8192)
 
     # Calculate CRC checksum
     def get_crc(self, datas, dlen):
@@ -156,13 +160,25 @@ class DeviceModel:
         with self._lock:
             return list(self.accel_buffer)
 
+    def clear_dsp_buffer(self):
+        with self._lock:
+            self.dsp_buffer.clear()
+
+    def get_dsp_snapshot(self):
+        with self._lock:
+            return list(self.dsp_buffer)
+
+    def set_poll_mode(self, mode: str):
+        if mode in ("dsp", "raw_accel"):
+            self.poll_mode = mode
+
     # Open device
     def openDevice(self):
         # Close the port first
         self.closeDevice()
         try:
             self.serialPort = serial.Serial(
-                self.serialConfig.portName, self.serialConfig.baud, timeout=0.5
+                self.serialConfig.portName, self.serialConfig.baud, timeout=0.02
             )
             self.isOpen = True
             print("{} is open".format(self.serialConfig.portName))
@@ -198,16 +214,14 @@ class DeviceModel:
         #         print("Serial port is not open")
         #         break
 
-        # modified from SDK
+        # modified from SDK: blocking read with short timeout avoids Windows sleep() timer jitter
         while self.isOpen:
             try:
                 if self.serialPort is not None and self.serialPort.is_open:
-                    tLen = self.serialPort.inWaiting()
-                    if tLen > 0:
-                        data = self.serialPort.read(tLen)
+                    waiting = self.serialPort.in_waiting
+                    data = self.serialPort.read(waiting if waiting > 0 else 1)
+                    if data:
                         self.onDataReceived(data)
-                    else:
-                        time.sleep(0.001)  # prevents 100% CPU usage while waiting -modified from SDK
                 else:
                     break
             except Exception as ex:
@@ -242,7 +256,7 @@ class DeviceModel:
                 continue
             # Check if function code is 03 (Read Holding Registers)
             if len(self.TempBytes) > 2:
-                if not (self.TempBytes[1] == 0x03):
+                if not (self.TempBytes[1] == 0x03) or self.TempBytes[2] == 0 or self.TempBytes[2] > 64:
                     del self.TempBytes[0]
                     continue
                 tLen = len(self.TempBytes)
@@ -257,47 +271,84 @@ class DeviceModel:
                     else:
                         del self.TempBytes[0]
 
-    # Parse register values
+    # Parse register values (WTVB01-485 V260508 register map)
     def processData(self, length):
-        # Retrieve starting register from the read command
-        if self.statReg is not None:
+        # Snapshot starting register locally so concurrent polling cannot corrupt register indices
+        with self._lock:
+            reg = self._req_reg if self._req_reg is not None else self.statReg
+
+        if reg is not None:
+            parsed = {}
             for i in range(int(length / 2)):
-                # Combine high and low bytes into 16-bit register value
-                value = self.TempBytes[2 * i + 3] << 8 | self.TempBytes[2 * i + 4]
+                # Combine high and low bytes into signed 16-bit integer
+                raw_u16 = self.TempBytes[2 * i + 3] << 8 | self.TempBytes[2 * i + 4]
+                val_s16 = raw_u16 - 65536 if raw_u16 >= 32768 else raw_u16
 
-                # convert acceleration X,Y,Z (0x34-0x36 | 52-54) -modified from SDK
-                if 0x34 <= self.statReg <= 0x36:
-                    if value >= 32768:
-                        value -= 65536  # changed unsigned 16-bit to signed int16 -modified from SDK
-                    accel_g = (value / 32768.0) * 16.0  # converts to g value
-                    self.set(str(self.statReg), round(accel_g, 4))
-                    self.statReg += 1
+                if 0x34 <= reg <= 0x36:
+                    # AX, AY, AZ (g)
+                    val = round((val_s16 / 32768.0) * 16.0, 4)
+                    self.set(str(reg), val)
+                    parsed[reg] = val
+                elif 0x3A <= reg <= 0x3C:
+                    # VX, VY, VZ (Vibration Velocity, mm/s)
+                    val = round(val_s16 / 100.0, 2)
+                    self.set(str(reg), val)
+                    parsed[reg] = val
+                elif reg == 0x40:
+                    # Chip temperature (°C)
+                    val = round(val_s16 / 100.0, 2)
+                    self.set(str(reg), val)
+                    parsed[reg] = val
+                elif 0x41 <= reg <= 0x43:
+                    # DX, DY, DZ (Vibration Displacement, um)
+                    val = float(val_s16)
+                    self.set(str(reg), val)
+                    parsed[reg] = val
+                elif 0x44 <= reg <= 0x46:
+                    # HZX, HZY, HZZ (Vibration Frequency, Hz)
+                    val = round(val_s16 / 10.0, 1)
+                    self.set(str(reg), val)
+                    parsed[reg] = val
+                elif reg in (0x4B, 0x57, 0x63, 0x50, 0x59, 0x65):
+                    # RRAX/RRAY/RRAZ (Accel RMS, g) and PIX/PIY/PIZ (Peak Accel, g)
+                    val = round(val_s16 / 1000.0, 4)
+                    self.set(str(reg), val)
+                    parsed[reg] = val
 
-                # Parse vibration angle
-                # elif 0x3D <= self.statReg <= 0x3F:
-                #     value = value / 32768 * 180
-                #     self.set(str(self.statReg), value)
-                #     self.statReg += 1
-                # Parse temperature
-                # elif self.statReg == 0x40:
-                #     value = value / 100
-                #     self.set(str(self.statReg), value)
-                #     self.statReg += 1
-                # Other registers
-                # else:
-                #     self.set(str(self.statReg), value)
-                #     self.statReg += 1
+                reg += 1
 
-            # append complete (timestamp, AX, AY, AZ) sample to FFT buffer  -modified from SDK
-            ax = self.get("52")
-            ay = self.get("53")
-            az = self.get("54")
-
-            if ax is not None and ay is not None and az is not None:
+            now = time.perf_counter()
+            # Append raw acceleration tuple whenever 0x34-0x36 were parsed
+            if 0x34 in parsed and 0x35 in parsed and 0x36 in parsed:
                 with self._lock:
-                    self.accel_buffer.append((time.perf_counter(), ax, ay, az))
+                    self.accel_buffer.append((now, parsed[0x34], parsed[0x35], parsed[0x36]))
+
+            # Append complete DSP vibration snapshot whenever 0x3A..0x46 were parsed
+            if 0x3A in parsed and 0x44 in parsed:
+                dsp_entry = {
+                    "t": now,
+                    "ax": parsed.get(0x34, self.get("52") or 0.0),
+                    "ay": parsed.get(0x35, self.get("53") or 0.0),
+                    "az": parsed.get(0x36, self.get("54") or 0.0),
+                    "vx": parsed[0x3A],
+                    "vy": parsed[0x3B],
+                    "vz": parsed[0x3C],
+                    "temp": parsed.get(0x40, self.get("64") or 0.0),
+                    "dx": parsed.get(0x41, 0.0),
+                    "dy": parsed.get(0x42, 0.0),
+                    "dz": parsed.get(0x43, 0.0),
+                    "hzx": parsed[0x44],
+                    "hzy": parsed[0x45],
+                    "hzz": parsed[0x46],
+                    "rrax": self.get("75") if self.get("75") is not None else 0.0,
+                    "rray": self.get("87") if self.get("87") is not None else 0.0,
+                    "rraz": self.get("99") if self.get("99") is not None else 0.0,
+                }
+                with self._lock:
+                    self.dsp_buffer.append(dsp_entry)
 
             self.TempBytes.clear()
+            self._resp_event.set()
 
     # endregion
 
@@ -310,8 +361,11 @@ class DeviceModel:
 
     # Read registers
     def readReg(self, regAddr, regCount):
-        # Store the starting register (needed when processing the response)
-        self.statReg = regAddr
+        # Store the starting register safely for the matching response
+        with self._lock:
+            self.statReg = regAddr
+            self._req_reg = regAddr
+        self._resp_event.clear()
         # Build the read command frame and send it over the serial port
         self.sendData(self.get_readBytes(self.ADDR, regAddr, regCount))
 
@@ -389,15 +443,29 @@ class DeviceModel:
     # Loop reading thread
     def loopRead(self):
         print("Loop reading started")
+        cycle = 0
         while self.loop:
-            # self.readReg(0x34, 19)  # able to read 19 register sequentially from 0x34 (52) to 0x46 (70) -modified from SDK
-            self.readReg(0x34, 3)  # able to read 3 register sequentially from 0x34 (52) to 0x36 (74) -modified from SDK
-            time.sleep(0.008)
+            if self.poll_mode == "dsp":
+                # Read 0x34..0x46 (AX/AY/AZ, VX/VY/VZ, TEMP, DX/DY/DZ, HZX/HZY/HZZ)
+                self.readReg(0x34, 19)
+                self._resp_event.wait(timeout=0.04)
+                if not self.loop:
+                    break
+                # Every 2nd cycle read 0x4B..0x65 (RRAX/RRAY/RRAZ Accel RMS & PIX/PIY/PIZ)
+                if cycle % 2 == 0:
+                    self.readReg(0x4B, 27)
+                    self._resp_event.wait(timeout=0.04)
+                cycle += 1
+            else:
+                # Fast raw acceleration polling (0x34..0x36)
+                self.readReg(0x34, 3)
+                self._resp_event.wait(timeout=0.025)
         print("Loop reading stopped")
 
     # Stop loop reading
     def stopLoopRead(self):
         self.loop = False
+        self._resp_event.set()
 
     # Unlock registers
     def unlock(self):
